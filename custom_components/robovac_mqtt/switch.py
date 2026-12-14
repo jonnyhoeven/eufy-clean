@@ -65,6 +65,18 @@ async def async_setup_entry(
                     == "STANDARD",
                     set_wash_cfg,
                     icon="mdi:water-sync",
+                    requires_key="wash",
+                ),
+                DockSwitchEntity(
+                    coordinator,
+                    "cut_hair",
+                    "Hair Detangling",
+                    lambda cfg: bool(
+                        cfg.get("cut_hair", {}).get("sw", {}).get("value", False)
+                    ),
+                    lambda cfg, val: cfg.__setitem__("cut_hair", {"sw": {"value": val}}),
+                    icon="mdi:content-cut",
+                    requires_key="cut_hair",
                 ),
                 DockSwitchEntity(
                     coordinator,
