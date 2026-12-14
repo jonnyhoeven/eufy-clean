@@ -12,7 +12,10 @@ DEVICES: Final = "devices"
 
 # Options keys
 CONF_MAP_MAX_PX: Final = "map_max_px"
-DEFAULT_MAP_MAX_PX: Final = 512
+DEFAULT_MAP_MAX_PX: Final = 1024
+
+CONF_MAP_ROTATION: Final = "map_rotation"
+DEFAULT_MAP_ROTATION: Final = 0
 
 CONF_ROBOT_STYLE: Final = "robot_style"
 DEFAULT_ROBOT_STYLE: Final = "googly"
