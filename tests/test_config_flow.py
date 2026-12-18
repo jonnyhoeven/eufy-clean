@@ -22,6 +22,7 @@ from custom_components.robovac_mqtt.const import (
     CONF_MAP_ID,
     CONF_MAP_IDS,
     CONF_MAP_MAX_PX,
+    CONF_MAP_ROTATION,
     CONF_NOTIFY_MOBILE_SERVICE,
     CONF_ROOM_NAMES,
     DOMAIN,
@@ -140,6 +141,7 @@ async def test_options_settings_independent_edit(
     assert result2["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
     assert result2["data"][CONF_NOTIFY_MOBILE_SERVICE] == ""
     assert result2["data"][CONF_MAP_MAX_PX] == "1024"
+    assert result2["data"][CONF_MAP_ROTATION] == "0"
     mock_reload_fixture.assert_called_once_with(entry.entry_id)
 
 

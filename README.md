@@ -41,7 +41,7 @@ A live floor plan camera entity (`camera.<device>_map`) streams the robot's map 
 - **Cleaning trail** — a line traces the robot's path; clears on new session, survives HA restarts, preserved across brief auto-empty dock visits
 - **Persistent map** — map and room data saved to storage and restored on restart
 
-Map size (256/512/1024/2048 px) and robot marker style configurable via integration options.
+Map size (256/512/1024/2048 px), map rotation and robot marker style configurable via integration options.
 
 ### Robot Camera (S1 Pro)
 `camera.<device>_camera` shows the robot's own camera (H.265, 800x600 at about 10 fps) as a snapshot and an MJPEG stream, over the same local P2P connection as the map. HA MJPEG is limited to about 5 fps. Requires the local Tuya transport and an `ffmpeg` on the Home Assistant host (the stock container has one).
@@ -178,6 +178,7 @@ Room segments with guaranteed unique names (duplicates auto-suffixed, e.g. `Kitc
 | Setting | Default | Notes |
 |---------|---------|-------|
 | Map image size | 512 px | 256 / 512 / 1024 / 2048 px |
+| Map rotation | 0° | 0 / 90 / 180 / 270° clockwise |
 | Robot marker style | Googly Eyes | Googly Eyes / Dot |
 | Desktop notification | Off | HA bell icon on robot errors |
 | Mobile notification service | *(blank)* | Select phone or type `mobile_app_name`; blank = disabled |

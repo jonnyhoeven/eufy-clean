@@ -26,11 +26,13 @@ from .const import (
     CONF_MAP_ID,
     CONF_MAP_IDS,
     CONF_MAP_MAX_PX,
+    CONF_MAP_ROTATION,
     CONF_NOTIFY_DESKTOP,
     CONF_NOTIFY_MOBILE_SERVICE,
     CONF_ROBOT_STYLE,
     CONF_ROOM_NAMES,
     DEFAULT_MAP_MAX_PX,
+    DEFAULT_MAP_ROTATION,
     DEFAULT_NOTIFY_DESKTOP,
     DEFAULT_NOTIFY_MOBILE_SERVICE,
     DEFAULT_ROBOT_STYLE,
@@ -244,6 +246,7 @@ class OptionsFlowHandler(config_entries.OptionsFlowWithReload):
 
         opts = self._config_entry.options
         current_max_px = str(opts.get(CONF_MAP_MAX_PX, DEFAULT_MAP_MAX_PX))
+        current_rotation = str(opts.get(CONF_MAP_ROTATION, DEFAULT_MAP_ROTATION))
         current_robot_style = opts.get(CONF_ROBOT_STYLE, DEFAULT_ROBOT_STYLE)
         current_notify_desktop = opts.get(CONF_NOTIFY_DESKTOP, DEFAULT_NOTIFY_DESKTOP)
         current_notify_mobile_service = opts.get(
@@ -272,6 +275,17 @@ class OptionsFlowHandler(config_entries.OptionsFlowWithReload):
                             selector.SelectOptionDict(value="512", label="512 px (default)"),
                             selector.SelectOptionDict(value="1024", label="1024 px (high)"),
                             selector.SelectOptionDict(value="2048", label="2048 px (ultra)"),
+                        ],
+                        mode=selector.SelectSelectorMode.LIST,
+                    )
+                ),
+                VOptional(CONF_MAP_ROTATION, default=current_rotation): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(value="0", label="0° (default)"),
+                            selector.SelectOptionDict(value="90", label="90° clockwise"),
+                            selector.SelectOptionDict(value="180", label="180°"),
+                            selector.SelectOptionDict(value="270", label="270° clockwise"),
                         ],
                         mode=selector.SelectSelectorMode.LIST,
                     )

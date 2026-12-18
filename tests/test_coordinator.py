@@ -912,3 +912,60 @@ def test_s1_pro_room_command_uses_its_model_context(mock_hass, mock_login, conne
     command = coordinator.build_device_command("room_clean", room_ids=[6, 2], map_id=7)
     rooms = decode(ModeCtrlRequest, command["152"]).select_rooms_clean.rooms
     assert [(room.id, room.order) for room in rooms] == [(6, 0), (2, 1)]
+
+
+@pytest.mark.parametrize("angle", ["0", "90", "180", "270"])
+def test_map_rotation_keeps_map_coordinates_aligned(mock_hass, mock_login, angle):
+    """Calibration, taps and zones on the rotated image hit the same physical spots."""
+    width, height = 160, 130
+
+    def room(x, y):
+        if y >= 65:
+            return 3
+        return 2 if x >= 80 else 1
+
+    md = MapData(
+        raw_pixels=b"",
+        width=width,
+        height=height,
+        origin_x=-300,
+        origin_y=-200,
+        resolution=5,
+        room_pixels=bytes(
+            room(x, y) << 2 | 2 for y in range(height) for x in range(width)
+        ),
+        room_outline_width=width,
+        room_outline_height=height,
+        room_outline_origin_x=-300,
+        room_outline_origin_y=-200,
+        room_names={1: "Hall", 2: "Kitchen", 3: "Bath"},
+    )
+    coord = _coordinator_with_map(mock_hass, mock_login, md)
+    mock_hass.config_entries.async_get_entry.return_value.options = {
+        "map_rotation": angle
+    }
+    coord.map_image = render_map(md, max_px=320, rotation=int(angle))
+    out_w, out_h = Image.open(io.BytesIO(coord.map_image)).size
+
+    # The calibration points are the map origin, 100 cells along x and along y.
+    tapped = [
+        coord.room_id_at_normalized(p["map"]["x"] / out_w, p["map"]["y"] / out_h)[0]
+        for p in coord.calibration_points()
+    ]
+    assert tapped == [1, 2, 3]
+
+    # The whole image is the same physical rectangle at any angle.
+    (quad,) = coord.normalized_rects_to_quads_cm([(0, 0, 1, 1)])
+    assert set(quad) == {(-300, 445), (500, 445), (500, -205), (-300, -205)}
+
+    # The robot's own room comes from its grid position, so it never rotates.
+    coord._robot_pixel = (100, 10)
+    assert coord.current_room() == (2, "Kitchen")
+
+
+def test_map_rotation_ignores_an_invalid_option(mock_hass, mock_login):
+    coord = _coordinator_with_map(mock_hass, mock_login, None)
+    mock_hass.config_entries.async_get_entry.return_value.options = {
+        "map_rotation": "sideways"
+    }
+    assert coord._map_rotation() == 0
