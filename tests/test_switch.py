@@ -15,6 +15,7 @@ from custom_components.robovac_mqtt.switch import (
     DockSwitchEntity,
     DoNotDisturbSwitchEntity,
     FindRobotSwitchEntity,
+    async_setup_entry,
     set_collect_dust,
     set_wash_cfg,
 )
@@ -290,3 +291,25 @@ async def test_feature_switch_stays_available_after_a_restart_with_the_feature_o
     with unittest.mock.patch.object(DockSwitchEntity, "async_get_last_state", AsyncMock(return_value=state)):
         await entity.async_added_to_hass()
     assert entity.available is available
+
+
+async def test_hair_detangling_switch_follows_the_dock_config(mock_coordinator):
+    """Only usable when the dock reports cut_hair; toggling leaves other settings alone."""
+    hass = MagicMock()
+    hass.data = {DOMAIN: {"entry": {"coordinators": [mock_coordinator]}}}
+    added: list = []
+    await async_setup_entry(hass, MagicMock(entry_id="entry"), added.extend)
+    entity = next(e for e in added if e.unique_id == "test_device_cut_hair")
+
+    collect = {"sw": {"value": True}}
+    mock_coordinator.data.dock_auto_cfg = {"collectdust_v2": collect}
+    assert not entity.available
+
+    mock_coordinator.data.dock_auto_cfg["cut_hair"] = {"sw": {"value": True}}
+    assert entity.available
+    assert entity.is_on is True
+    await entity.async_turn_off()
+    mock_coordinator.build_device_command.assert_called_once_with(
+        "set_auto_cfg",
+        cfg={"collectdust_v2": collect, "cut_hair": {"sw": {"value": False}}},
+    )
