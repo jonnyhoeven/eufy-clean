@@ -400,9 +400,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             await self._fall_back_to_cloud()
             return
         await self.async_load_storage()
-        if self.api_type == "novel":
-            self.hass.async_create_task(self._async_fetch_voice_packages())
         if self.uses_tuya_cloud_map:
+            self.hass.async_create_task(self._async_fetch_voice_packages())
             self._sync_tuya_pose_polling()
             self.hass.async_create_task(self.async_refresh_tuya_cloud_map(force=True))
         else:
@@ -543,8 +542,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self.client.set_on_biz_message(self._handle_biz_message)
             await self.client.connect()
             await self.async_load_storage()
-            if self.api_type == "novel":
-                self.hass.async_create_task(self._async_fetch_voice_packages())
 
         except Exception as e:
             _LOGGER.error(
@@ -560,9 +557,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             _CLOUD_POLL_INTERVAL,
         )
         await self.async_load_storage()
-        if self.api_type == "novel":
-            self.hass.async_create_task(self._async_fetch_voice_packages())
         if self.uses_tuya_cloud_map:
+            self.hass.async_create_task(self._async_fetch_voice_packages())
             self._sync_tuya_pose_polling()
             self.hass.async_create_task(self.async_refresh_tuya_cloud_map(force=True))
 
@@ -1272,6 +1268,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         opts = entry.options if entry else {}
         max_px = int(opts.get(CONF_MAP_MAX_PX, DEFAULT_MAP_MAX_PX))
         rotation = self._map_rotation()
+        smooth = self.uses_tuya_cloud_map
         robot_style = opts.get(CONF_ROBOT_STYLE, DEFAULT_ROBOT_STYLE)
         map_data = self._map_data
         robot_status = self._get_robot_status()
@@ -1315,7 +1312,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             )
 
         def _render() -> bytes:
-            return render_map(map_data, overlay, max_px=max_px, rotation=rotation)
+            return render_map(
+                map_data, overlay, max_px=max_px, rotation=rotation, smooth=smooth
+            )
 
         try:
             png = await self.hass.async_add_executor_job(_render)

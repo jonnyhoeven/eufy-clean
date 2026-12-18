@@ -12,7 +12,7 @@ DEVICES: Final = "devices"
 
 # Options keys
 CONF_MAP_MAX_PX: Final = "map_max_px"
-DEFAULT_MAP_MAX_PX: Final = 1024
+DEFAULT_MAP_MAX_PX: Final = 512
 
 CONF_MAP_ROTATION: Final = "map_rotation"
 DEFAULT_MAP_ROTATION: Final = 0
@@ -784,6 +784,11 @@ TUYA_CLOUD_MAP_MODELS: Final = frozenset({"T2278"})
 def uses_tuya_cloud_map(model: str | None) -> bool:
     """True for models whose map is served via Tuya Cloud media.detail."""
     return (model or "").upper() in TUYA_CLOUD_MAP_MODELS
+
+
+# Models whose station may lack mop washing/drying: their wash/dry entities are
+# only available once the dock's auto config reports the matching field.
+DOCK_FEATURE_GATED_MODELS: Final = frozenset({"T2278"})
 
 
 # Per-model overrides of ACCESSORY_MAX_LIFE for novel devices whose app lists

@@ -194,3 +194,13 @@ def test_normalize_rotation_handles_invalid_values():
     assert normalize_rotation(-90) == 270
     assert normalize_rotation(450) == 90
     assert normalize_rotation(45) == 0
+
+
+def test_smoothing_is_opt_in():
+    """By default the upscaled grid stays crisp; ``smooth`` blends its edges."""
+    md = _outline_map(20, 10)
+    overlay = MapOverlay(show_labels=False)
+    crisp = _png(render_map(md, overlay, max_px=200))
+    smooth = _png(render_map(md, overlay, max_px=200, smooth=True))
+    assert crisp.size == smooth.size
+    assert len(set(smooth.getdata())) > len(set(crisp.getdata()))

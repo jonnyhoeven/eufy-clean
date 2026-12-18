@@ -272,8 +272,8 @@ class OptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     selector.SelectSelectorConfig(
                         options=[
                             selector.SelectOptionDict(value="256", label="256 px (low)"),
-                            selector.SelectOptionDict(value="512", label="512 px (medium)"),
-                            selector.SelectOptionDict(value="1024", label="1024 px (default)"),
+                            selector.SelectOptionDict(value="512", label="512 px (default)"),
+                            selector.SelectOptionDict(value="1024", label="1024 px (high)"),
                             selector.SelectOptionDict(value="2048", label="2048 px (ultra)"),
                         ],
                         mode=selector.SelectSelectorMode.LIST,

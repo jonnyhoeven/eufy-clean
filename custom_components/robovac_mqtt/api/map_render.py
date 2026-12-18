@@ -289,8 +289,12 @@ def render_map(
     *,
     max_px: int = 1024,
     rotation: int = 0,
+    smooth: bool = False,
 ) -> bytes:
-    """Render ``md`` (+ ``overlay``) to PNG bytes whose long side is ``max_px``."""
+    """Render ``md`` (+ ``overlay``) to PNG bytes whose long side is ``max_px``.
+
+    ``smooth`` rounds off the grid's staircase edges when upscaling.
+    """
     overlay = overlay or MapOverlay()
     w, h = md.width, md.height
     if w <= 0 or h <= 0:
@@ -309,7 +313,7 @@ def render_map(
     out_w, out_h = max(1, round(w * out_scale)), max(1, round(h * out_scale))
 
     base = _base_image(md, overlay).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-    if out_scale > 1.0 and w >= 2 and h >= 2:
+    if smooth and out_scale > 1.0 and w >= 2 and h >= 2:
         # Round off 1-cell staircase corners in palette space (preserving exact
         # room colours and straight walls), then smoothly upscale to big_w x big_h.
         smoothed = base.resize((w * 2, h * 2), Image.Resampling.NEAREST).filter(
