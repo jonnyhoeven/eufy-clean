@@ -996,7 +996,7 @@ def test_s1_pro_room_command_uses_its_model_context(mock_hass, mock_login, conne
 
 @pytest.mark.asyncio
 async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
-    """T2278 polls only Channel 7 while active, updates heading/trail, and stops when docked."""
+    """T2278 polls pose (ch 7) and path (ch 3) while active and stops when docked."""
     coord = EufyCleanCoordinator(
         mock_hass,
         mock_login,
@@ -1054,10 +1054,15 @@ async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
         cur_pose=common_pb2.Pose(x=0, y=0, theta=157)
     ).SerializeToString()
     framed = encode_varint(len(pose_bytes)) + pose_bytes
-    mock_login.get_media_detail = AsyncMock(return_value=framed)
+    # No Channel 3 path yet, so the trail is built from the polled poses.
+    channels = {7: framed, 3: b""}
+    mock_login.get_media_detail = AsyncMock(side_effect=lambda _dev, ch: channels[ch])
 
     await coord._async_poll_tuya_cloud_pose()
-    mock_login.get_media_detail.assert_awaited_once_with("dev-t2278", 7)
+    assert sorted(c.args for c in mock_login.get_media_detail.await_args_list) == [
+        ("dev-t2278", 3),
+        ("dev-t2278", 7),
+    ]
     assert coord._robot_pixel == (20, 20)
     assert coord._robot_heading == pytest.approx(1.57)
     assert coord._robot_trail == [(20, 20)]
@@ -1067,9 +1072,7 @@ async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
     pose_rot = stream_pb2.DynamicData(
         cur_pose=common_pb2.Pose(x=0, y=0, theta=314)
     ).SerializeToString()
-    mock_login.get_media_detail = AsyncMock(
-        return_value=encode_varint(len(pose_rot)) + pose_rot
-    )
+    channels[7] = encode_varint(len(pose_rot)) + pose_rot
     await coord._async_poll_tuya_cloud_pose()
     assert coord._robot_heading == pytest.approx(3.14)
     assert coord._rerender_map.call_count == 2
