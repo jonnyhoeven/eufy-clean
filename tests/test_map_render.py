@@ -7,11 +7,8 @@ from PIL import Image
 
 from custom_components.robovac_mqtt.api.map_render import (
     MapOverlay,
-    normalize_rotation,
     render_map,
     room_color,
-    rotate_point,
-    unrotate_normalized,
 )
 from custom_components.robovac_mqtt.api.map_stream import MapData
 
@@ -153,47 +150,6 @@ def test_a_point_outside_every_room_is_no_room_without_a_room_list():
     md = _outline_map(rid_at=lambda x, y: 1 if x < 10 else 0, room_names={})
     assert md.room_id_at_normalized(0.1, 0.5) == 1
     assert md.room_id_at_normalized(0.9, 0.5) is None
-
-
-@pytest.mark.parametrize("angle", [0, 90, 180, 270])
-def test_rotation_dimensions_and_inverse_helpers(angle):
-    """Rotating the map swaps dimensions at 90/270 and keeps point transforms invertible."""
-    md = _outline_map(20, 10)  # left half is room 0, right half is transparent
-    image = _png(render_map(md, MapOverlay(show_labels=False), max_px=200, rotation=angle))
-    expected_size = (100, 200) if angle in (90, 270) else (200, 100)
-    assert image.size == expected_size
-
-    # Verify room 0 moved to the expected half of the rotated image:
-    # 0° -> left, 90° CW -> top, 180° -> right, 270° CW -> bottom.
-    room_sample = {
-        0: (25, 50),
-        90: (50, 25),
-        180: (175, 50),
-        270: (50, 175),
-    }[angle]
-    bg_sample = {
-        0: (175, 50),
-        90: (50, 175),
-        180: (25, 50),
-        270: (50, 25),
-    }[angle]
-    assert image.getpixel(room_sample)[:3] == room_color(0)
-    assert image.getpixel(bg_sample)[3] == 0
-
-    # rotate_point and unrotate_normalized are exact inverses
-    ux, uy = 0.25, 0.4
-    rx, ry = rotate_point(ux * 200, uy * 100, 200, 100, angle)
-    rw, rh = expected_size
-    back_x, back_y = unrotate_normalized(rx / rw, ry / rh, angle)
-    assert back_x == pytest.approx(ux)
-    assert back_y == pytest.approx(uy)
-
-
-def test_normalize_rotation_handles_invalid_values():
-    assert normalize_rotation(90) == 90
-    assert normalize_rotation(-90) == 270
-    assert normalize_rotation(450) == 90
-    assert normalize_rotation(45) == 0
 
 
 def test_smoothing_is_opt_in():

@@ -36,13 +36,7 @@ from .api.commands import build_command
 from .api.legacy_commands import build_legacy_command
 from .api.legacy_parser import update_state_legacy
 from .api.local_tuya import LocalTuyaClient, LocalTuyaError
-from .api.map_render import (
-    MapOverlay,
-    normalize_rotation,
-    render_map,
-    rotate_point,
-    unrotate_normalized,
-)
+from .api.map_render import MapOverlay, render_map
 from .api.map_stream import (
     MapData,
     parse_biz_protocol41,
@@ -62,12 +56,10 @@ from .api.tuya_map import (
 )
 from .const import (
     CONF_MAP_MAX_PX,
-    CONF_MAP_ROTATION,
     CONF_NOTIFY_DESKTOP,
     CONF_NOTIFY_MOBILE_SERVICE,
     CONF_ROBOT_STYLE,
     DEFAULT_MAP_MAX_PX,
-    DEFAULT_MAP_ROTATION,
     DEFAULT_NOTIFY_DESKTOP,
     DEFAULT_NOTIFY_MOBILE_SERVICE,
     DEFAULT_ROBOT_STYLE,
@@ -1079,39 +1071,23 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._map_data = map_data
         self._rerender_map()
 
-    def _map_rotation(self) -> int:
-        """Return the configured clockwise map rotation (0, 90, 180, or 270)."""
-        entry = self.hass.config_entries.async_get_entry(self.entry_id)
-        opts = entry.options if entry else {}
-        try:
-            raw = int(opts.get(CONF_MAP_ROTATION, DEFAULT_MAP_ROTATION))
-        except (TypeError, ValueError):
-            return DEFAULT_MAP_ROTATION
-        return normalize_rotation(raw)
-
     def calibration_points(self) -> list[dict[str, dict[str, float]]] | None:
         """Three world-cm <-> image-pixel pairs for the current map image.
 
         The format map cards read (``calibration_source: camera``) to convert
         between the PNG and the robot's coordinate frame. Mirrors the renderer:
-        the image spans the grid exactly, Y-flipped, rotated by ``_map_rotation``,
-        sampled at cell centres.
+        the image spans the grid exactly, Y-flipped, sampled at cell centres.
         """
         md, png = self._map_data, self.map_image
         if md is None or not png or len(png) < 24 or png[12:16] != b"IHDR":
             return None
         out_w = int.from_bytes(png[16:20], "big")
-        out_h = int.from_bytes(png[20:24], "big")
-        rot = self._map_rotation()
-        unrot_w, unrot_h = (out_h, out_w) if rot in (90, 270) else (out_w, out_h)
-        scale = unrot_w / md.width
+        scale = out_w / md.width
         res = md.resolution or 5
 
         def to_image(wx: float, wy: float) -> dict[str, float]:
             gx, gy = (wx - md.origin_x) / res, (wy - md.origin_y) / res
-            ux, uy = (gx + 0.5) * scale, (md.height - 0.5 - gy) * scale
-            rx, ry = rotate_point(ux, uy, unrot_w, unrot_h, rot)
-            return {"x": round(rx, 2), "y": round(ry, 2)}
+            return {"x": round((gx + 0.5) * scale, 2), "y": round((md.height - 0.5 - gy) * scale, 2)}
 
         span = 100 * res
         points = ((md.origin_x, md.origin_y), (md.origin_x + span, md.origin_y), (md.origin_x, md.origin_y + span))
@@ -1152,14 +1128,12 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return []
         res = md.resolution or 5
         w, h = md.width, md.height
-        rot = self._map_rotation()
 
         def _to_cm(nx: float, ny: float) -> tuple[int, int]:
             nx = min(max(float(nx), 0.0), 1.0)
             ny = min(max(float(ny), 0.0), 1.0)
-            ux, uy = unrotate_normalized(nx, ny, rot)
-            wx = md.origin_x + ux * w * res
-            wy = md.origin_y + (h - 1 - uy * h) * res
+            wx = md.origin_x + nx * w * res
+            wy = md.origin_y + (h - 1 - ny * h) * res
             return round(wx), round(wy)
 
         quads: list[list[tuple[int, int]]] = []
@@ -1191,8 +1165,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         md = self._map_data
         if md is None:
             return None, None
-        ux, uy = unrotate_normalized(nx, ny, self._map_rotation())
-        rid = md.room_id_at_normalized(ux, uy)
+        rid = md.room_id_at_normalized(nx, ny)
         if rid is None:
             return None, None
         return rid, md.room_names.get(rid)
@@ -1212,8 +1185,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return None, None
         nx = px / md.width
         ny = (md.height - 1 - py) / md.height
-        room_id = md.room_id_at_normalized(nx, ny)
-        room_name = md.room_names.get(room_id) if room_id is not None else None
+        room_id, room_name = self.room_id_at_normalized(nx, ny)
         if room_id is not None and not room_name:
             room_name = next(
                 (room.get("name") for room in self.data.rooms if room.get("id") == room_id),
@@ -1267,7 +1239,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
         opts = entry.options if entry else {}
         max_px = int(opts.get(CONF_MAP_MAX_PX, DEFAULT_MAP_MAX_PX))
-        rotation = self._map_rotation()
         smooth = self.uses_tuya_cloud_map
         robot_style = opts.get(CONF_ROBOT_STYLE, DEFAULT_ROBOT_STYLE)
         map_data = self._map_data
@@ -1312,9 +1283,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             )
 
         def _render() -> bytes:
-            return render_map(
-                map_data, overlay, max_px=max_px, rotation=rotation, smooth=smooth
-            )
+            return render_map(map_data, overlay, max_px=max_px, smooth=smooth)
 
         try:
             png = await self.hass.async_add_executor_job(_render)

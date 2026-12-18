@@ -111,38 +111,6 @@ def room_color(room_id: int) -> tuple[int, int, int]:
     return ROOM_COLORS[room_id % len(ROOM_COLORS)]
 
 
-def normalize_rotation(rotation: int) -> int:
-    """Normalise a clockwise rotation angle to 0, 90, 180, or 270 degrees."""
-    angle = int(rotation) % 360
-    return angle if angle in (0, 90, 180, 270) else 0
-
-
-def rotate_point(
-    x: float, y: float, width: float, height: float, rotation: int
-) -> tuple[float, float]:
-    """Transform a top-left image point ``(x, y)`` by clockwise ``rotation``."""
-    rot = normalize_rotation(rotation)
-    if rot == 90:
-        return height - y, x
-    if rot == 180:
-        return width - x, height - y
-    if rot == 270:
-        return y, width - x
-    return x, y
-
-
-def unrotate_normalized(nx: float, ny: float, rotation: int) -> tuple[float, float]:
-    """Map a rotated normalized ``(nx, ny)`` point back to unrotated image space."""
-    rot = normalize_rotation(rotation)
-    if rot == 90:
-        return ny, 1.0 - nx
-    if rot == 180:
-        return 1.0 - nx, 1.0 - ny
-    if rot == 270:
-        return 1.0 - ny, nx
-    return nx, ny
-
-
 def _shade(rgb: tuple[int, int, int], factor: float) -> tuple[int, int, int]:
     return tuple(max(0, min(255, round(c * factor))) for c in rgb)  # type: ignore[return-value]
 
@@ -288,7 +256,6 @@ def render_map(
     overlay: MapOverlay | None = None,
     *,
     max_px: int = 1024,
-    rotation: int = 0,
     smooth: bool = False,
 ) -> bytes:
     """Render ``md`` (+ ``overlay``) to PNG bytes whose long side is ``max_px``.
@@ -302,7 +269,6 @@ def render_map(
     if w * h > MAX_MAP_PIXELS:
         raise ValueError(f"Map dimensions {w}x{h} exceed safety limit (max 4000x4000)")
 
-    rot = normalize_rotation(rotation)
     out_scale = max_px / max(w, h)
     cell = max(1, math.floor(out_scale)) if out_scale >= 1 else 1
     ss = _SUPERSAMPLE
@@ -375,44 +341,21 @@ def render_map(
             prev_x, prev_y = x, y
         flush()
 
-    layer.alpha_composite(vec)
-
-    def to_out(img: Image.Image, target: tuple[int, int]) -> Image.Image:
-        if img.size == target:
-            return img
-        return img.resize(target, Image.Resampling.LANCZOS)
-
-    image = to_out(layer, (out_w, out_h))
-    if rot == 90:
-        image = image.transpose(Image.Transpose.ROTATE_270)
-    elif rot == 180:
-        image = image.transpose(Image.Transpose.ROTATE_180)
-    elif rot == 270:
-        image = image.transpose(Image.Transpose.ROTATE_90)
-
-    rot_big_w, rot_big_h = (big_h, big_w) if rot in (90, 270) else (big_w, big_h)
-    rot_out_w, rot_out_h = image.size
-
     # Markers track the robot's real footprint (~34 cm across) but never shrink
-    # below a legible size on small renders. Drawn in rotated supersampled space
-    # so the dock house, googly eyes, and status badge always stay upright.
+    # below a legible size on small renders.
     out_px_per_ss = out_w / big_w
     marker = max(17 / res * k, 8 / out_px_per_ss)
 
-    marks = Image.new("RGBA", (rot_big_w, rot_big_h), _TRANSPARENT)
+    marks = Image.new("RGBA", (big_w, big_h), _TRANSPARENT)
     draw = ImageDraw.Draw(marks)
 
-    def g2s_rot(gx: float, gy: float) -> tuple[float, float]:
-        ux, uy = g2s(gx, gy)
-        return rotate_point(ux, uy, big_w, big_h, rot)
-
     for ox, oy, _label in overlay.obstacles:
-        cx, cy = g2s_rot(ox, oy)
+        cx, cy = g2s(ox, oy)
         r = marker * 0.5
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(*_OBSTACLE_COLOR, 235), outline=(255, 255, 255, 255), width=max(1, round(r * 0.25)))
 
     if overlay.dock is not None:
-        cx, cy = g2s_rot(*overlay.dock)
+        cx, cy = g2s(*overlay.dock)
         r = marker * 0.9
         draw.rounded_rectangle((cx - r, cy - r, cx + r, cy + r), radius=r * 0.35, fill=(*_DOCK_COLOR, 255), outline=(255, 255, 255, 255), width=max(1, round(r * 0.18)))
         roof = [(cx, cy - r * 0.55), (cx - r * 0.55, cy), (cx + r * 0.55, cy)]
@@ -420,18 +363,14 @@ def render_map(
         draw.rectangle((cx - r * 0.35, cy, cx + r * 0.35, cy + r * 0.45), fill=(255, 255, 255, 255))
 
     if overlay.robot is not None:
-        cx, cy = g2s_rot(*overlay.robot)
+        cx, cy = g2s(*overlay.robot)
         r = marker
         if overlay.robot_style == "dot":
             draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(30, 30, 30, 255), outline=(255, 255, 255, 255), width=max(1, round(r * 0.2)))
         else:
             # Googly eyes: an orange robot whose pupils look where it is heading.
             draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(*_ROBOT_BODY, 255), outline=(*_ROBOT_RING, 255), width=max(2, round(r * 0.22)))
-            heading = (
-                overlay.robot_heading - math.radians(rot)
-                if overlay.robot_heading is not None
-                else None
-            )
+            heading = overlay.robot_heading
             look = (math.cos(heading), -math.sin(heading)) if heading is not None else (0.0, 0.0)
             eye_r, pupil_r = r * 0.34, r * 0.17
             for side in (-1, 1):
@@ -444,6 +383,15 @@ def render_map(
             bx, by, br = cx + r * 0.85, cy - r * 0.85, r * 0.5
             draw.ellipse((bx - br, by - br, bx + br, by + br), fill=(*badge, 255), outline=(255, 255, 255, 255), width=max(1, round(br * 0.3)))
 
+    layer.alpha_composite(vec)
+
+    def to_out(img: Image.Image) -> Image.Image:
+        if img.size == (out_w, out_h):
+            return img
+        return img.resize((out_w, out_h), Image.Resampling.LANCZOS)
+
+    image = to_out(layer)
+
     if overlay.show_labels and md.room_names:
         scale = out_w / w
         text = ImageDraw.Draw(image, "RGBA")
@@ -452,8 +400,7 @@ def render_map(
             name = (md.room_names.get(rid) or "").strip()
             if not name:
                 continue
-            ux, uy = (gx + 0.5) * scale, (h - 0.5 - gy) * scale
-            x, y = rotate_point(ux, uy, out_w, out_h, rot)
+            x, y = (gx + 0.5) * scale, (h - 0.5 - gy) * scale
             bx0, by0, bx1, by1 = text.textbbox((0, 0), name, font=font)
             tw, th = bx1 - bx0, by1 - by0
             pad = max(2, round(th * 0.35))
@@ -462,7 +409,7 @@ def render_map(
             text.text((x - tw / 2 - bx0, y - th / 2 - by0), name, fill=_LABEL_TEXT, font=font)
 
     # Markers last so a label never hides the robot or the dock.
-    image.alpha_composite(to_out(marks, (rot_out_w, rot_out_h)))
+    image.alpha_composite(to_out(marks))
 
     buf = io.BytesIO()
     image.save(buf, format="PNG", optimize=False, compress_level=6)
