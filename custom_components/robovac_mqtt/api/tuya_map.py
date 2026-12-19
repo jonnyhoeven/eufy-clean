@@ -18,11 +18,18 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from google.protobuf.message import DecodeError
-from PIL import Image, ImageDraw
 
 from ..proto.cloud import stream_pb2
 from ..proto.cloud.p2pdata_pb2 import CompletePath
 from ..utils import decode_varint
+from .map_cleanup import (
+    FLOOR,
+    OBSTACLE,
+    ROOM_BASE,
+    UNKNOWN,
+    WALL,
+    clean_floor_grid,
+)
 from .map_render import MAX_MAP_PIXELS, MAX_ROOM_ID
 from .map_stream import (
     _ROOM_SCENE_NAMES,
@@ -65,6 +72,17 @@ _PATH_NEW_FLAG = 0x10
 _OUTLINE_UNKNOWN = 60 << 2  # kind=0 (transparent)
 _OUTLINE_FLOOR = (61 << 2) | 2  # kind=2 (unassigned explored floor)
 _OUTLINE_WALL = (62 << 2) | 1  # kind=1 (wall / obstacle)
+
+# SCAnkerMap cells are signed: negative is wall, 0 unknown, positive floor.
+_RAW_TO_CELL = bytes(WALL if v >= 128 else FLOOR if v else UNKNOWN for v in range(256))
+_CELL_TO_OUTLINE = bytes(
+    ((v - ROOM_BASE) << 2) | 2
+    if ROOM_BASE <= v <= ROOM_BASE + MAX_ROOM_ID
+    else {UNKNOWN: _OUTLINE_UNKNOWN, WALL: _OUTLINE_WALL, OBSTACLE: _OUTLINE_WALL}.get(
+        v, _OUTLINE_FLOOR
+    )
+    for v in range(256)
+)
 
 
 @dataclass
@@ -150,6 +168,18 @@ def decode_sc_anker_room(raw: bytes) -> list[tuple[int, list[tuple[int, int]]]]:
     return chains
 
 
+def _closed_outline(points: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Return every cell on the polygon through ``points``."""
+    cells: list[tuple[int, int]] = []
+    for (ax, ay), (bx, by) in zip(points, [*points[1:], *points[:1]]):
+        steps = max(abs(bx - ax), abs(by - ay), 1)
+        cells += [
+            (ax + round((bx - ax) * i / steps), ay + round((by - ay) * i / steps))
+            for i in range(steps)
+        ]
+    return cells
+
+
 def decode_sc_anker_map(
     raw: bytes,
     *,
@@ -219,66 +249,28 @@ def decode_sc_anker_map(
     crop_w = max(1, x1 - x0)
     crop_h = max(1, y1 - y0)
 
-    outline = bytearray([_OUTLINE_UNKNOWN]) * (crop_w * crop_h)
-    seen_rooms: set[int] = set()
-    has_content = False
-
     # SCAnkerMap is already Y-up (row 0 = minY), matching MapData / render_map.
-    for y in range(crop_h):
-        src_y = y0 + y
-        if src_y < 0 or src_y >= size_y:
-            continue
-        src_row = src_y * size_x
-        dst_row = y * crop_w
-        for x in range(crop_w):
-            src_x = x0 + x
-            if src_x < 0 or src_x >= size_x:
-                continue
-            src_idx = src_row + src_x
-            if src_idx >= map_data_len:
-                continue
-            val = pixels_raw[src_idx]
-            # Convert unsigned byte to signed int8
-            if val >= 128:
-                val -= 256
-            if val in (-128, -1, -9):
-                outline[dst_row + x] = _OUTLINE_WALL
-                has_content = True
-            elif val == 0:
-                outline[dst_row + x] = _OUTLINE_UNKNOWN
-            elif 10 <= val <= 59:
-                rid = val - 9
-                if rid <= MAX_ROOM_ID:
-                    outline[dst_row + x] = (rid << 2) | 2
-                    seen_rooms.add(rid)
-                else:
-                    outline[dst_row + x] = _OUTLINE_FLOOR
-                has_content = True
-            else:
-                outline[dst_row + x] = _OUTLINE_FLOOR
-                has_content = True
-
-    if not has_content:
+    signed = pixels_raw.tobytes().ljust(size_x * size_y, b"\x00")
+    raw_cells = b"".join(
+        signed[y * size_x + x0 : y * size_x + x1] for y in range(y0, y1)
+    )
+    if not any(raw_cells):
         raise ValueError("Empty SCAnkerMap (no explored floor or wall pixels)")
 
-    # Rasterize SCAnkerRoom polygon chains onto free floor pixels.
-    if room_chains:
-        mask_img = Image.new("L", (crop_w, crop_h), 0)
-        draw = ImageDraw.Draw(mask_img)
-        for raw_rid, points in room_chains:
-            rid = (raw_rid - 9) if raw_rid >= 10 else raw_rid
-            if rid < 0 or rid > MAX_ROOM_ID:
-                continue
-            seen_rooms.add(rid)
-            poly = [(px - x0, py - y0) for px, py in points]
-            if len(poly) >= 3:
-                # Encode rid + 1 so room_id 0 is distinguishable from empty mask 0.
-                draw.polygon(poly, fill=rid + 1)
-        mask_bytes = mask_img.tobytes()
-        for i in range(crop_w * crop_h):
-            m = mask_bytes[i]
-            if m != 0 and (outline[i] & 3) == 2:
-                outline[i] = ((m - 1) << 2) | 2
+    rooms = [
+        ((raw_rid - 9) if raw_rid >= 10 else raw_rid, _closed_outline([(x - x0, y - y0) for x, y in points]))
+        for raw_rid, points in room_chains or []
+    ]
+    rooms = [(rid, points) for rid, points in rooms if 0 <= rid <= MAX_ROOM_ID]
+    cells = clean_floor_grid(raw_cells.translate(_RAW_TO_CELL), crop_w, crop_h, rooms)
+    outline = bytearray(cells.translate(_CELL_TO_OUTLINE))
+    seen_rooms = {rid for rid, _points in rooms}
+    # Rooms can also be stored in the grid itself, as 10 and up.
+    for value in set(raw_cells).intersection(range(10, MAX_ROOM_ID + 10)):
+        seen_rooms.add(value - 9)
+        for pos, raw_cell in enumerate(raw_cells):
+            if raw_cell == value and outline[pos] == _OUTLINE_FLOOR:
+                outline[pos] = ((value - 9) << 2) | 2
 
     res_cm = info_resolution if info_resolution else (round(resolution_m * 100) or 5)
     # Cropped Y-up grid row 0 is full-grid row y0 = sizeY - (vMaxY + 5), which
@@ -318,8 +310,8 @@ def decode_tuya_cloud_path(raw: bytes) -> list[tuple[int, int, int]]:
     Channel 3 stores packed 5-byte records: 2-byte big-endian sign-magnitude X,
     2-byte big-endian sign-magnitude Y (both in world centimetres), and 1-byte
     ``stream.proto`` PathPoint flags. Output flags are normalised to
-    ``CompletePath`` types (preserving bit 4 ``_PATH_NEW``) so ``render_map``
-    draws transit/return segments dimmer than active cleaning runs.
+    ``CompletePath`` types (preserving bit 4 ``_PATH_NEW``) so the renderer can
+    tell transit/return segments from active cleaning runs.
     """
     if len(raw) < 5:
         return []

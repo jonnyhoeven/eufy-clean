@@ -89,6 +89,9 @@ Little-endian 84-byte header followed by `mapDataLength` (`sizeX * sizeY`) signe
 ## 4. Integration Mapping
 
 In `custom_components/robovac_mqtt/api/tuya_map.py`:
-- `SCAnkerMap` pixel rows are Y-up (`row 0 = minY`), while `vMinY`/`vMaxY` in the header are measured from the top (`sizeY - y`), so the Y-up crop is `[vMinX - 5, vMaxX + 5] × [sizeY - (vMaxY + 5), sizeY - (vMinY - 5)]` matching `MapInfo.origin` and `api/map_render.py`.
+- `SCAnkerMap` pixel rows are Y-up (`row 0 = minY`), while `vMinY`/`vMaxY` in the header are measured from the top (`sizeY - y`), so the Y-up crop is `[vMinX - 5, vMaxX + 5] × [sizeY - (vMaxY + 5), sizeY - (vMinY - 5)]` matching `MapInfo.origin` and `api/app_map_render.py`.
+- The grid is the raw SLAM output. The Eufy app tidies it on the phone before drawing; `api/map_cleanup.py` applies equivalent steps, so walls can move by a cell.
+- `api/app_map_render.py` draws the result in the app's dark-mode style, for this map source only. Rooms get one of four colours: in order of room id, the first assignment in which adjoining rooms differ and every colour is used about equally often.
+- A long step between two path points is drawn as a straight line, as the app does. Gaps are marked by the new-segment flag and hidden points.
 - `SCAnkerRoom` polygons are rasterized onto free floor pixels and encoded into `MapData.room_pixels` as `(room_id << 2) | pixel_type`.
 - `RoomParams` (Channel 5), `RestrictedZone` (Channel 6), and `DynamicData` (Channel 7) populate `MapData.rooms`, `virtual_walls`, `forbidden_zones`, `ban_mop_zones`, and `robot_pose` so the existing Home Assistant map camera and room entities work without model-specific UI logic.

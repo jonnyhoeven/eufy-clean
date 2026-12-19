@@ -29,7 +29,7 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 from ..proto.cloud.p2pdata_pb2 import CompletePath
 
@@ -197,7 +197,7 @@ def _base_image(md: MapData, overlay: MapOverlay) -> Image.Image:
     image = Image.frombytes("P", (w, h), index)
     flat = [c for rgba in palette for c in rgba]
     image.putpalette(flat + [0] * (1024 - len(flat)), rawmode="RGBA")
-    return image
+    return image.convert("RGBA")
 
 
 def _has_realtime(md: MapData) -> bool:
@@ -256,12 +256,8 @@ def render_map(
     overlay: MapOverlay | None = None,
     *,
     max_px: int = 1024,
-    smooth: bool = False,
 ) -> bytes:
-    """Render ``md`` (+ ``overlay``) to PNG bytes whose long side is ``max_px``.
-
-    ``smooth`` rounds off the grid's staircase edges when upscaling.
-    """
+    """Render ``md`` (+ ``overlay``) to PNG bytes whose long side is ``max_px``."""
     overlay = overlay or MapOverlay()
     w, h = md.width, md.height
     if w <= 0 or h <= 0:
@@ -278,16 +274,8 @@ def render_map(
     big_w, big_h = w * k, h * k
     out_w, out_h = max(1, round(w * out_scale)), max(1, round(h * out_scale))
 
-    base = _base_image(md, overlay).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-    if smooth and out_scale > 1.0 and w >= 2 and h >= 2:
-        # Round off 1-cell staircase corners in palette space (preserving exact
-        # room colours and straight walls), then smoothly upscale to big_w x big_h.
-        smoothed = base.resize((w * 2, h * 2), Image.Resampling.NEAREST).filter(
-            ImageFilter.ModeFilter(size=3)
-        )
-        layer = smoothed.convert("RGBA").resize((big_w, big_h), Image.Resampling.BILINEAR)
-    else:
-        layer = base.convert("RGBA").resize((big_w, big_h), Image.Resampling.NEAREST)
+    layer = _base_image(md, overlay).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    layer = layer.resize((big_w, big_h), Image.Resampling.NEAREST)
     vec = Image.new("RGBA", (big_w, big_h), _TRANSPARENT)
     draw = ImageDraw.Draw(vec)
     res = md.resolution or 5

@@ -269,8 +269,8 @@ def test_decode_sc_anker_map_crops_and_rasterizes_rooms():
     assert cell_r2 >> 2 == 2
     assert cell_r2 & 3 == 2
 
-    # Verify wall pixel (full grid (10, 15) -> cropped (5, 11)) is NOT overwritten by room polygon
-    cell_wall = md.room_pixels[11 * md.width + 5]
+    # The wall (full grid (10, 15), tidied to cropped (6, 11)) is not painted over
+    cell_wall = md.room_pixels[11 * md.width + 6]
     assert cell_wall & 3 == 1
 
 
@@ -433,8 +433,8 @@ def test_decode_tuya_cloud_map_converts_y_down_bounds_without_clipping_bottom():
     assert (md.width, md.height) == (28, 18)
     assert (md.origin_x, md.origin_y) == (-75, -75)
     assert md.room_pixels is not None
-    # Bottom wall at full-grid (15, 5) -> cropped (10, 5) is preserved (not clipped!)
-    assert (md.room_pixels[5 * md.width + 10] & 3) == 1
+    # Bottom wall at full-grid (15, 5), tidied to cropped (10, 6), is not clipped
+    assert (md.room_pixels[6 * md.width + 10] & 3) == 1
 
 
 def _pack_sign_mag(val: int) -> bytes:

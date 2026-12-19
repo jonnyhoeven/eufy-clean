@@ -150,13 +150,3 @@ def test_a_point_outside_every_room_is_no_room_without_a_room_list():
     md = _outline_map(rid_at=lambda x, y: 1 if x < 10 else 0, room_names={})
     assert md.room_id_at_normalized(0.1, 0.5) == 1
     assert md.room_id_at_normalized(0.9, 0.5) is None
-
-
-def test_smoothing_is_opt_in():
-    """By default the upscaled grid stays crisp; ``smooth`` blends its edges."""
-    md = _outline_map(20, 10)
-    overlay = MapOverlay(show_labels=False)
-    crisp = _png(render_map(md, overlay, max_px=200))
-    smooth = _png(render_map(md, overlay, max_px=200, smooth=True))
-    assert crisp.size == smooth.size
-    assert len(set(smooth.getdata())) > len(set(crisp.getdata()))

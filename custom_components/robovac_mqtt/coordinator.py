@@ -29,6 +29,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .api.app_map_render import render_app_map
 from .api.client import EufyCleanClient
 from .api.cloud import EufyLogin
 from .api.commands import build_command
@@ -186,6 +187,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._current_room: tuple[int | None, str | None] = (None, None)
         self._robot_trail: list[tuple[int, int]] = []
         self._dock_pixel: tuple[int, int] | None = None
+        self._dock_heading: float | None = None
         self._dock_arrival_time: float | None = None
         self._last_robot_render: float = 0.0
         self.map_image: bytes | None = None
@@ -785,8 +787,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self._robot_trail.clear()
 
         if snapshot.docks:
-            dx, dy, _theta = snapshot.docks[0]
+            dx, dy, dock_theta = snapshot.docks[0]
             self._dock_pixel = self._pose_to_pixel(dx, dy)
+            self._dock_heading = dock_theta / 100.0
 
         if snapshot.pose is not None:
             rx, ry, theta = snapshot.pose
@@ -1268,7 +1271,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
         opts = entry.options if entry else {}
         max_px = int(opts.get(CONF_MAP_MAX_PX, DEFAULT_MAP_MAX_PX))
-        smooth = self.uses_tuya_cloud_map
         robot_style = opts.get(CONF_ROBOT_STYLE, DEFAULT_ROBOT_STYLE)
         map_data = self._map_data
         robot_status = self._get_robot_status()
@@ -1297,12 +1299,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                     (*world_to_grid(map_data, x, y), flags)
                     for x, y, flags in self._tuya_path
                 ]
-                max_step_cm = 60.0
             else:
                 path_pts = [(x, y, 0) for x, y in self._robot_trail]
-                # Pose samples arrive every ~2 s, so steps are far longer than
-                # the P2P/Channel-3 path's; keep joining them as the old renderer did.
-                max_step_cm = 400 * (map_data.resolution or 5)
             overlay = MapOverlay(
                 robot=robot_px,
                 robot_heading=None if docked_at_dock else self._robot_heading,
@@ -1310,11 +1308,20 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 robot_style=robot_style,
                 dock=self._dock_pixel,
                 path=path_pts,
-                max_path_step_cm=max_step_cm,
+                # Pose samples arrive every ~2 s, so steps are far longer than
+                # the P2P path's; keep joining them as the old renderer did.
+                max_path_step_cm=400 * (map_data.resolution or 5),
             )
 
+        app_style = self.uses_tuya_cloud_map
+        dock_heading = self._dock_heading
+
         def _render() -> bytes:
-            return render_map(map_data, overlay, max_px=max_px, smooth=smooth)
+            if app_style:
+                return render_app_map(
+                    map_data, overlay, dock_heading=dock_heading, max_px=max_px
+                )
+            return render_map(map_data, overlay, max_px=max_px)
 
         try:
             png = await self.hass.async_add_executor_job(_render)

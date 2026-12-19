@@ -1196,10 +1196,10 @@ async def test_t2278_map_switch_clears_stale_overlays_and_queues_forced_refresh(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("model", "is_t2278"), [("T2278", True), ("T2080A", False)])
-async def test_cloud_voice_packs_and_smoothing_are_t2278_only(
+async def test_cloud_voice_packs_and_app_style_map_are_t2278_only(
     mock_hass, mock_login, model, is_t2278
 ):
-    """Other models keep the static voice catalog and the crisp 512 px map."""
+    """Other models keep the static voice catalog and the shared map renderer."""
     mock_hass.async_create_task = MagicMock(side_effect=lambda coro: coro.close())
     mock_hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
     mock_hass.config_entries.async_get_entry.return_value.options = {}
@@ -1221,12 +1221,15 @@ async def test_cloud_voice_packs_and_smoothing_are_t2278_only(
     coord._map_data = MapData(raw_pixels=b"", width=4, height=4)
     with patch(
         "custom_components.robovac_mqtt.coordinator.render_map", return_value=b""
-    ) as render, patch(
+    ) as shared, patch(
+        "custom_components.robovac_mqtt.coordinator.render_app_map", return_value=b""
+    ) as app_style, patch(
         "custom_components.robovac_mqtt.coordinator.async_dispatcher_send"
     ):
         await coord._async_rerender_map()
-    assert render.call_args.kwargs["smooth"] is is_t2278
-    assert render.call_args.kwargs["max_px"] == 512
+    used, unused = (app_style, shared) if is_t2278 else (shared, app_style)
+    unused.assert_not_called()
+    assert used.call_args.kwargs["max_px"] == 512
 
 
 @pytest.mark.asyncio
@@ -1480,17 +1483,17 @@ async def test_cloud_path_is_drawn_in_grid_coordinates(t2278, mock_hass):
     mock_hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
     mock_hass.config_entries.async_get_entry.return_value.options = {}
     t2278._robot_trail = [(1, 1), (5, 5)]
-    snapshot = TuyaCloudMapSnapshot(map_data=t2278._map_data, path=[(0, 0, 16), (50, 0, 0)])
+    snapshot = TuyaCloudMapSnapshot(map_data=t2278._map_data, path=[(0, 0, 16), (50, 0, 0)], docks=[(0, 0, 157)])
     with patch(_CALL_LATER):
         t2278._apply_tuya_cloud_map(snapshot)
     with patch(
-        "custom_components.robovac_mqtt.coordinator.render_map", return_value=b""
+        "custom_components.robovac_mqtt.coordinator.render_app_map", return_value=b""
     ) as render, patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"):
         await t2278._async_rerender_map()
 
     overlay = render.call_args.args[1]
     assert overlay.path == [(20, 20, 16), (30, 20, 0)]
-    assert overlay.max_path_step_cm == 60.0
+    assert render.call_args.kwargs["dock_heading"] == 1.57
 
 
 @pytest.mark.asyncio
@@ -1524,8 +1527,9 @@ async def test_idle_robot_away_from_its_dock_is_not_drawn_in_it(
     t2278.data = VacuumState(activity=activity, battery_level=50)
     t2278._dock_pixel = (5, 5)
     t2278._robot_pixel = robot
+    renderer = "render_app_map" if model == "T2278" else "render_map"
     with patch(
-        "custom_components.robovac_mqtt.coordinator.render_map", return_value=b""
+        f"custom_components.robovac_mqtt.coordinator.{renderer}", return_value=b""
     ) as render, patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"):
         await t2278._async_rerender_map()
 
