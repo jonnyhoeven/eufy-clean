@@ -997,7 +997,7 @@ def test_s1_pro_room_command_uses_its_model_context(mock_hass, mock_login, conne
 
 @pytest.mark.asyncio
 async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
-    """T2278 polls the pose (ch 7) while active and stops when docked."""
+    """T2278 polls the pose (ch 7) while active; docking lets the map settle first."""
     coord = EufyCleanCoordinator(
         mock_hass,
         mock_login,
@@ -1043,11 +1043,11 @@ async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
         coord._sync_tuya_pose_polling()
         cancel.assert_not_called()
 
-        # Back to docked -> cancels timer
+        # Back to docked -> the timer runs on until the map has settled
         coord.data = VacuumState(activity="docked")
         coord._sync_tuya_pose_polling()
-        cancel.assert_called_once()
-        assert coord._tuya_pose_poll_cancel is None
+        cancel.assert_not_called()
+        assert coord._tuya_settle_until > 0
 
     # Channel 7 pose poll updates pixel, heading (rad), trail, and triggers rerender
     coord.data = VacuumState(activity="cleaning")
@@ -1543,3 +1543,34 @@ def test_docked_robot_forgets_the_pose_from_before_docking(t2278):
             TuyaCloudMapSnapshot(map_data=t2278._map_data, docks=[(0, 0, 0)])
         )
     assert t2278._robot_pixel == t2278._dock_pixel == (20, 20)
+
+
+@pytest.mark.asyncio
+async def test_map_keeps_refreshing_for_a_while_after_a_stop(t2278, mock_login):
+    """The end of the path arrives late; the pose is final once the robot stops."""
+    t2278._tuya_channels = {2: b"floor"}
+    t2278._async_poll_tuya_cloud_pose = AsyncMock()
+    with patch(_CALL_LATER) as call_later, patch(
+        "custom_components.robovac_mqtt.coordinator.time.monotonic", return_value=1000.0
+    ) as clock:
+        t2278._sync_tuya_pose_polling()
+        t2278.data = VacuumState(activity="idle")
+        t2278._sync_tuya_pose_polling()
+        clock.return_value = 1200.0
+        t2278._sync_tuya_pose_polling()  # later idle polls don't extend it
+
+        t2278._on_tuya_pose_poll_timer(None)
+        t2278._async_poll_tuya_cloud_pose.assert_not_called()
+        assert call_later.call_count == 2
+        await t2278.async_refresh_tuya_cloud_map()
+        assert [c.args[1] for c in mock_login.get_media_detail.await_args_list] == [2]
+
+        clock.return_value = 1300.0
+        t2278._on_tuya_pose_poll_timer(None)
+        assert call_later.call_count == 2
+        assert t2278._tuya_pose_poll_cancel is None
+
+        # Cleaning again starts over, so the next stop gets its own settling time.
+        t2278.data = VacuumState(activity="cleaning")
+        t2278._sync_tuya_pose_polling()
+        assert t2278._tuya_settle_until == 0

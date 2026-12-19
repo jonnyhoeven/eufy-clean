@@ -82,6 +82,8 @@ _TUYA_CLOUD_MAP_IDLE_INTERVAL = 3600.0
 # While the robot moves, its floor and obstacles change too.
 _TUYA_CLOUD_MAP_ACTIVE_INTERVAL = 10.0
 _TUYA_CLOUD_POSE_POLL_INTERVAL = 3.0
+# Tuya publishes the end of the path late, so keep refreshing after a stop.
+_TUYA_CLOUD_MAP_SETTLE_TIME = 300.0
 # An idle robot further than this from its dock is stranded, not asleep in it.
 _DOCK_RADIUS_CM = 75
 
@@ -204,6 +206,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._tuya_map_refresh_pending: bool = False
         self._tuya_map_stopped = False
         self._tuya_pose_poll_cancel: CALLBACK_TYPE | None = None
+        # Set when the robot stops: refresh the floor and path until then.
+        self._tuya_settle_until: float = 0.0
         self._tuya_pose_fetching: bool = False
         self._tuya_path: list[tuple[int, int, int]] = []
         self.voice_catalog: dict[int, dict[str, Any]] = {}
@@ -592,8 +596,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
     async def async_refresh_tuya_cloud_map(self, *, force: bool = False) -> None:
         """Fetch and decode the Tuya Cloud multi-channel map (e.g. T2278).
 
-        Unforced refreshes while the robot is active fetch only the floor and
-        path, and reuse the rooms and zones of the last full fetch.
+        Unforced refreshes while the robot is active, or has just stopped, fetch
+        only the floor and path and reuse the rooms and zones of the last full fetch.
         """
         if not self.uses_tuya_cloud_map or self._tuya_map_stopped:
             return
@@ -602,7 +606,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self._tuya_map_refresh_pending = True
             return
         now = time.monotonic()
-        active = self._is_tuya_cloud_pose_active()
+        active = self._is_tuya_cloud_pose_active() or now < self._tuya_settle_until
         interval = (
             _TUYA_CLOUD_MAP_ACTIVE_INTERVAL if active else _TUYA_CLOUD_MAP_IDLE_INTERVAL
         )
@@ -669,21 +673,23 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return
         should_poll = self._is_tuya_cloud_pose_active() if active is None else active
         if should_poll:
+            self._tuya_settle_until = 0.0
             if self._tuya_pose_poll_cancel is None:
                 self._tuya_pose_poll_cancel = async_call_later(
                     self.hass, _TUYA_CLOUD_POSE_POLL_INTERVAL, self._on_tuya_pose_poll_timer
                 )
-        elif self._tuya_pose_poll_cancel is not None:
-            self._tuya_pose_poll_cancel()
-            self._tuya_pose_poll_cancel = None
+        elif self._tuya_pose_poll_cancel is not None and not self._tuya_settle_until:
+            # The timer stops itself once the map has settled.
+            self._tuya_settle_until = time.monotonic() + _TUYA_CLOUD_MAP_SETTLE_TIME
 
     @callback
     def _on_tuya_pose_poll_timer(self, _now: Any) -> None:
         """Poll the pose while active, refresh the map when due, and reschedule."""
         self._tuya_pose_poll_cancel = None
-        if not self._is_tuya_cloud_pose_active():
+        if self._is_tuya_cloud_pose_active():
+            self.hass.async_create_task(self._async_poll_tuya_cloud_pose())
+        elif time.monotonic() >= self._tuya_settle_until:
             return
-        self.hass.async_create_task(self._async_poll_tuya_cloud_pose())
         self.hass.async_create_task(self.async_refresh_tuya_cloud_map())
         self._tuya_pose_poll_cancel = async_call_later(
             self.hass, _TUYA_CLOUD_POSE_POLL_INTERVAL, self._on_tuya_pose_poll_timer
