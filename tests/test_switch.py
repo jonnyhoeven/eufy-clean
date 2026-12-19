@@ -293,11 +293,15 @@ async def test_feature_switch_stays_available_after_a_restart_with_the_feature_o
     assert entity.available is available
 
 
-async def test_hair_detangling_switch_follows_the_dock_config(mock_coordinator):
-    """Only usable when the dock reports cut_hair; toggling leaves other settings alone."""
+async def test_hair_detangling_switch_is_t2278_only(mock_coordinator):
+    """Other models don't get it, and on the T2278 it follows the dock config."""
     hass = MagicMock()
     hass.data = {DOMAIN: {"entry": {"coordinators": [mock_coordinator]}}}
     added: list = []
+    await async_setup_entry(hass, MagicMock(entry_id="entry"), added.extend)
+    assert "test_device_cut_hair" not in [e.unique_id for e in added]
+
+    mock_coordinator.device_model = "T2278"
     await async_setup_entry(hass, MagicMock(entry_id="entry"), added.extend)
     entity = next(e for e in added if e.unique_id == "test_device_cut_hair")
 

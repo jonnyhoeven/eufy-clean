@@ -74,17 +74,6 @@ async def async_setup_entry(
                 ),
                 DockSwitchEntity(
                     coordinator,
-                    "cut_hair",
-                    "Hair Detangling",
-                    lambda cfg: bool(
-                        cfg.get("cut_hair", {}).get("sw", {}).get("value", False)
-                    ),
-                    lambda cfg, val: cfg.__setitem__("cut_hair", {"sw": {"value": val}}),
-                    icon="mdi:content-cut",
-                    requires_key="cut_hair",
-                ),
-                DockSwitchEntity(
-                    coordinator,
                     "auto_detergent",
                     "Auto Detergent",
                     lambda cfg: bool(cfg.get("detergent", False)),
@@ -109,6 +98,23 @@ async def async_setup_entry(
                 AutoReturnSwitchEntity(coordinator),
                 ActivityLogSwitchEntity(coordinator),
             ]
+            # Only verified on the models whose dock entities are gated.
+            if hair_key := dock_feature_key(coordinator, "cut_hair"):
+                candidates.append(
+                    DockSwitchEntity(
+                        coordinator,
+                        hair_key,
+                        "Hair Detangling",
+                        lambda cfg: bool(
+                            cfg.get("cut_hair", {}).get("sw", {}).get("value", False)
+                        ),
+                        lambda cfg, val: cfg.__setitem__(
+                            "cut_hair", {"sw": {"value": val}}
+                        ),
+                        icon="mdi:content-cut",
+                        requires_key=hair_key,
+                    )
+                )
         entities.extend(filter_supported_entities(coordinator, candidates))
 
     async_add_entities(entities)
