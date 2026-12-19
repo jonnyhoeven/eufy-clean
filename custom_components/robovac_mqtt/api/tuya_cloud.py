@@ -302,6 +302,12 @@ class TuyaCloudClient:
                 break
             next_start = str(result.get("startRow") or "")
             if not next_start or next_start == start:
+                _LOGGER.debug(
+                    "Tuya media detail %s: more data reported but startRow is %r after %r",
+                    map_id,
+                    next_start,
+                    start,
+                )
                 break
             start = next_start
         else:

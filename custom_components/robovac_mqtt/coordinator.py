@@ -79,6 +79,8 @@ _CLOUD_POLL_INTERVAL = timedelta(seconds=30)
 _MAX_BACKOFF_INTERVAL = timedelta(minutes=5)
 _FAILURE_THRESHOLD = 5  # Raise UpdateFailed after this many consecutive failures
 _TUYA_CLOUD_MAP_IDLE_INTERVAL = 3600.0
+# While the robot moves, its floor and obstacles change too.
+_TUYA_CLOUD_MAP_ACTIVE_INTERVAL = 60.0
 _TUYA_CLOUD_POSE_POLL_INTERVAL = 5.0
 
 
@@ -193,6 +195,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._last_p2p_render: float = 0.0
         self._restore_p2p: dict[str, Any] | None = None
         self._last_tuya_map_fetch: float = 0.0
+        self._last_tuya_map_attempt: float = 0.0
         self._tuya_map_fetching: bool = False
         self._tuya_map_refresh_pending: bool = False
         self._tuya_map_stopped = False
@@ -591,13 +594,22 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self._tuya_map_refresh_pending = True
             return
         now = time.monotonic()
-        if (
-            not force
-            and self._last_tuya_map_fetch
-            and (now - self._last_tuya_map_fetch) < _TUYA_CLOUD_MAP_IDLE_INTERVAL
+        interval = (
+            _TUYA_CLOUD_MAP_ACTIVE_INTERVAL
+            if self._is_tuya_cloud_pose_active()
+            else _TUYA_CLOUD_MAP_IDLE_INTERVAL
+        )
+        if not force and (
+            (self._last_tuya_map_fetch and now - self._last_tuya_map_fetch < interval)
+            # A failed fetch is retried sooner, but not on every pose poll.
+            or (
+                self._last_tuya_map_attempt
+                and now - self._last_tuya_map_attempt < _TUYA_CLOUD_MAP_ACTIVE_INTERVAL
+            )
         ):
             return
 
+        self._last_tuya_map_attempt = now
         self._tuya_map_fetching = True
         try:
             channels = await fetch_tuya_cloud_map_channels(
@@ -647,11 +659,12 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
     @callback
     def _on_tuya_pose_poll_timer(self, _now: Any) -> None:
-        """Poll Channel 7 live pose while active and reschedule."""
+        """Poll pose and path while active, refresh the map when due, and reschedule."""
         self._tuya_pose_poll_cancel = None
         if not self._is_tuya_cloud_pose_active():
             return
         self.hass.async_create_task(self._async_poll_tuya_cloud_pose())
+        self.hass.async_create_task(self.async_refresh_tuya_cloud_map())
         self._tuya_pose_poll_cancel = async_call_later(
             self.hass, _TUYA_CLOUD_POSE_POLL_INTERVAL, self._on_tuya_pose_poll_timer
         )
@@ -753,7 +766,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
         if map_switched or grid_changed:
             self._robot_trail.clear()
-            self._tuya_path.clear()
+            if map_switched:
+                # The path is in world cm, so a map that merely grew keeps it.
+                self._tuya_path = []
             if not snapshot.docks:
                 self._dock_pixel = None
             if snapshot.pose is None:

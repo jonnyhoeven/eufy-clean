@@ -324,12 +324,14 @@ def decode_tuya_cloud_path(raw: bytes) -> list[tuple[int, int, int]]:
     if len(raw) < 5:
         return []
     points: list[tuple[int, int, int]] = []
+    hidden = 0
     pending_break = False
     for pos in range(0, len(raw) - 4, 5):
         raw_flags = raw[pos + 4]
         kind = raw_flags & 0x0F
         if kind == _STREAM_PATH_HIDE:
             pending_break = True
+            hidden += 1
             continue
         rx = (raw[pos] << 8) | raw[pos + 1]
         ry = (raw[pos + 2] << 8) | raw[pos + 3]
@@ -343,6 +345,13 @@ def decode_tuya_cloud_path(raw: bytes) -> list[tuple[int, int, int]]:
         )
         pending_break = False
         points.append((x, y, norm_flags))
+    _LOGGER.debug(
+        "Tuya path (ch 3): %d bytes, %d points, %d hidden, tail %s",
+        len(raw),
+        len(points),
+        hidden,
+        raw[-15:].hex(),
+    )
     return points[-_MAX_PATH_POINTS:]
 
 

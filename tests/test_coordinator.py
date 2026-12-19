@@ -1290,9 +1290,11 @@ _FETCH_CHANNELS = (
 def test_pose_timer_repeats_until_the_robot_stops(t2278):
     """Each tick polls and reschedules while cleaning; once docked it ends."""
     t2278._async_poll_tuya_cloud_pose = AsyncMock()
+    t2278.async_refresh_tuya_cloud_map = AsyncMock()
     with patch(_CALL_LATER) as call_later:
         t2278._on_tuya_pose_poll_timer(None)
         t2278._async_poll_tuya_cloud_pose.assert_called_once()
+        t2278.async_refresh_tuya_cloud_map.assert_called_once_with()
         call_later.assert_called_once()
 
         t2278.data = VacuumState(activity="docked")
@@ -1364,17 +1366,47 @@ async def test_failed_refresh_keeps_the_map_and_runs_the_queued_one(t2278, mock_
 
 
 @pytest.mark.asyncio
-async def test_unforced_refresh_waits_for_the_interval(t2278, mock_hass):
-    """Routine cloud polls reuse a recent map; a forced refresh does not."""
-    mock_hass.async_add_executor_job = AsyncMock(return_value=None)
-    t2278._last_tuya_map_fetch = 1000.0
+@pytest.mark.parametrize(
+    ("activity", "last_fetch", "age", "fetches"),
+    [
+        ("cleaning", True, 59, False),
+        ("cleaning", True, 61, True),  # floor and obstacles change during a clean
+        ("docked", True, 61, False),
+        ("docked", True, 3601, True),
+        ("cleaning", False, 59, False),  # last attempt failed
+        ("docked", False, 61, True),
+    ],
+)
+async def test_unforced_refresh_waits_for_the_interval(
+    t2278, activity, last_fetch, age, fetches
+):
+    """The map refreshes every minute while active and hourly otherwise."""
+    t2278.data = VacuumState(activity=activity)
+    t2278._last_tuya_map_attempt = 1000.0
+    t2278._last_tuya_map_fetch = 1000.0 if last_fetch else 0.0
     with patch(_FETCH_CHANNELS, AsyncMock(return_value=None)) as fetch, patch(
-        "custom_components.robovac_mqtt.coordinator.time.monotonic", return_value=1001.0
+        "custom_components.robovac_mqtt.coordinator.time.monotonic",
+        return_value=1000.0 + age,
     ):
         await t2278.async_refresh_tuya_cloud_map()
-        fetch.assert_not_called()
+        assert fetch.called is fetches
+        fetch.reset_mock()
         await t2278.async_refresh_tuya_cloud_map(force=True)
         fetch.assert_awaited_once()
+
+
+def test_growing_map_keeps_the_cloud_path(t2278):
+    """New floor found mid-clean must not wipe the line; another map must."""
+    path = [(0, 0, 16), (50, 0, 0)]
+    t2278._tuya_path = list(path)
+    t2278.data = VacuumState(activity="cleaning", map_id=1)
+    t2278.async_set_updated_data = MagicMock()
+    grown = MapData(raw_pixels=b"", width=60, height=60, origin_x=-150, origin_y=-150)
+    with patch(_CALL_LATER):
+        t2278._apply_tuya_cloud_map(TuyaCloudMapSnapshot(map_data=grown, map_id=1))
+        assert t2278._tuya_path == path
+        t2278._apply_tuya_cloud_map(TuyaCloudMapSnapshot(map_data=grown, map_id=2))
+    assert t2278._tuya_path == []
 
 
 @pytest.mark.asyncio
