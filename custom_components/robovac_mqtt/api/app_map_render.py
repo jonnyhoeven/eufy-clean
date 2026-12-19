@@ -46,7 +46,7 @@ _ROOM_STYLES: tuple[tuple[_Rgb, _Rgb], ...] = (
 _PATH = (255, 255, 255, 255)
 _NO_GO = ((255, 76, 76, 255), (255, 76, 76, 102))
 _NO_MOP = ((255, 138, 0, 255), (255, 171, 51, 102))
-_LABEL_SHADOW = (0, 0, 0, 80)
+_LABEL_SHADOW = (0, 0, 0, 51)
 
 _ROBOT_RADIUS_CM = 26
 _DOCK_SIZE_CM = (44, 58)  # front to back, side to side
