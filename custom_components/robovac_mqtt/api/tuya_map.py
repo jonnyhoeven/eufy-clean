@@ -257,6 +257,25 @@ def decode_sc_anker_map(
     if not any(raw_cells):
         raise ValueError("Empty SCAnkerMap (no explored floor or wall pixels)")
 
+    # TEMP DIAGNOSTIC — remove once the wall-sentinel question is settled.
+    # Logs every signed byte value present in the cropped grid and how often,
+    # so real payloads can be checked against the documented -128/-1/-9 wall
+    # sentinels (everything else negative is currently also drawn as a wall).
+    if _LOGGER.isEnabledFor(logging.DEBUG):
+        import collections  # noqa: PLC0415
+
+        signed_counts = collections.Counter(
+            v - 256 if v >= 128 else v for v in raw_cells
+        )
+        unexpected_negative = {
+            v: c for v, c in signed_counts.items() if v < 0 and v not in (-128, -1, -9)
+        }
+        _LOGGER.debug(
+            "SCAnkerMap value histogram (top 20): %s; unexpected negatives: %s",
+            signed_counts.most_common(20),
+            unexpected_negative or "none",
+        )
+
     rooms = [
         ((raw_rid - 9) if raw_rid >= 10 else raw_rid, _closed_outline([(x - x0, y - y0) for x, y in points]))
         for raw_rid, points in room_chains or []
