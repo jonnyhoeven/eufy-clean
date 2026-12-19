@@ -493,18 +493,19 @@ def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot
 
 async def fetch_tuya_cloud_map_channels(
     fetcher: Callable[[int], Awaitable[bytes]],
+    optional: tuple[int, ...] = _OPTIONAL_CHANNELS,
 ) -> dict[int, bytes] | None:
-    """Fetch raw channels 2 to 7 using ``fetcher(channel_id)``."""
+    """Fetch raw channel 2 plus ``optional`` ones using ``fetcher(channel_id)``."""
     raw_map = await fetcher(TUYA_MAP_CHANNEL_MAP)
     if not raw_map:
         return None
 
     channels: dict[int, bytes] = {TUYA_MAP_CHANNEL_MAP: raw_map}
     results = await asyncio.gather(
-        *(fetcher(ch) for ch in _OPTIONAL_CHANNELS),
+        *(fetcher(ch) for ch in optional),
         return_exceptions=True,
     )
-    for ch, res in zip(_OPTIONAL_CHANNELS, results, strict=True):
+    for ch, res in zip(optional, results, strict=True):
         if isinstance(res, BaseException):
             _LOGGER.debug("Optional Tuya map channel %d fetch failed: %s", ch, res)
         elif res:
@@ -519,11 +520,3 @@ async def fetch_tuya_cloud_pose(
     """Fetch only Channel 7 (``DynamicData``) and decode the live robot pose."""
     raw_pose = await fetcher(TUYA_MAP_CHANNEL_DYNAMIC_DATA)
     return decode_tuya_cloud_pose(raw_pose)
-
-
-async def fetch_tuya_cloud_path(
-    fetcher: Callable[[int], Awaitable[bytes]],
-) -> list[tuple[int, int, int]]:
-    """Fetch Channel 3 and decode the cleaning trajectory."""
-    raw_path = await fetcher(TUYA_MAP_CHANNEL_PATH)
-    return decode_tuya_cloud_path(raw_path) if raw_path else []

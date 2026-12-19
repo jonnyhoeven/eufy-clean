@@ -22,7 +22,6 @@ from custom_components.robovac_mqtt.api.tuya_map import (
     decode_tuya_cloud_path,
     decode_tuya_cloud_pose,
     fetch_tuya_cloud_map_channels,
-    fetch_tuya_cloud_path,
     fetch_tuya_cloud_pose,
 )
 from custom_components.robovac_mqtt.const import (
@@ -466,23 +465,13 @@ def test_decode_tuya_cloud_path_sign_magnitude_and_flags():
     assert not decode_tuya_cloud_path(b"\x00\x01")
 
 
-@pytest.mark.asyncio
-async def test_fetch_tuya_cloud_path_and_snapshot_integration():
+def test_decode_tuya_cloud_map_includes_the_path():
     raw_path = (
         _pack_sign_mag(10) + _pack_sign_mag(20) + bytes([0x10])
         + _pack_sign_mag(30) + _pack_sign_mag(-40) + bytes([0x00])
     )
     channels = _build_full_tuya_channels()
     channels[TUYA_MAP_CHANNEL_PATH] = raw_path
-    called: list[int] = []
-
-    async def fetcher(ch: int) -> bytes:
-        called.append(ch)
-        return channels.get(ch, b"")
-
-    pts = await fetch_tuya_cloud_path(fetcher)
-    assert pts == [(10, 20, 0x10), (30, -40, 0x00)]
-    assert called == [TUYA_MAP_CHANNEL_PATH]
 
     snap = decode_tuya_cloud_map(channels)
     assert snap is not None

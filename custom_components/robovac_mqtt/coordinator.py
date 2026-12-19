@@ -8,7 +8,6 @@ import math
 import time
 from dataclasses import replace
 from datetime import timedelta
-from functools import partial
 from typing import Any
 
 from homeassistant.components.persistent_notification import (
@@ -48,10 +47,11 @@ from .api.p2p.mapdata import CHANGED_MAP, CHANGED_POSE, CHANGED_ROOMS, CHANGED_Z
 from .api.p2p.mapimage import build_map_data, build_overlay, world_to_grid
 from .api.parser import update_state
 from .api.tuya_map import (
+    TUYA_MAP_CHANNEL_DYNAMIC_DATA,
+    TUYA_MAP_CHANNEL_PATH,
     TuyaCloudMapSnapshot,
     decode_tuya_cloud_map,
     fetch_tuya_cloud_map_channels,
-    fetch_tuya_cloud_path,
     fetch_tuya_cloud_pose,
 )
 from .const import (
@@ -80,8 +80,8 @@ _MAX_BACKOFF_INTERVAL = timedelta(minutes=5)
 _FAILURE_THRESHOLD = 5  # Raise UpdateFailed after this many consecutive failures
 _TUYA_CLOUD_MAP_IDLE_INTERVAL = 3600.0
 # While the robot moves, its floor and obstacles change too.
-_TUYA_CLOUD_MAP_ACTIVE_INTERVAL = 60.0
-_TUYA_CLOUD_POSE_POLL_INTERVAL = 5.0
+_TUYA_CLOUD_MAP_ACTIVE_INTERVAL = 10.0
+_TUYA_CLOUD_POSE_POLL_INTERVAL = 3.0
 
 
 def _px_dist(a: tuple[int, int], b: tuple[int, int]) -> float:
@@ -196,6 +196,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._restore_p2p: dict[str, Any] | None = None
         self._last_tuya_map_fetch: float = 0.0
         self._last_tuya_map_attempt: float = 0.0
+        # Raw channels of the last fetch, minus the pose.
+        self._tuya_channels: dict[int, bytes] = {}
         self._tuya_map_fetching: bool = False
         self._tuya_map_refresh_pending: bool = False
         self._tuya_map_stopped = False
@@ -586,7 +588,11 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self.async_update_listeners()
 
     async def async_refresh_tuya_cloud_map(self, *, force: bool = False) -> None:
-        """Fetch and decode the Tuya Cloud multi-channel map (e.g. T2278)."""
+        """Fetch and decode the Tuya Cloud multi-channel map (e.g. T2278).
+
+        Unforced refreshes while the robot is active fetch only the floor and
+        path, and reuse the rooms and zones of the last full fetch.
+        """
         if not self.uses_tuya_cloud_map or self._tuya_map_stopped:
             return
         if self._tuya_map_fetching:
@@ -594,10 +600,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self._tuya_map_refresh_pending = True
             return
         now = time.monotonic()
+        active = self._is_tuya_cloud_pose_active()
         interval = (
-            _TUYA_CLOUD_MAP_ACTIVE_INTERVAL
-            if self._is_tuya_cloud_pose_active()
-            else _TUYA_CLOUD_MAP_IDLE_INTERVAL
+            _TUYA_CLOUD_MAP_ACTIVE_INTERVAL if active else _TUYA_CLOUD_MAP_IDLE_INTERVAL
         )
         if not force and (
             (self._last_tuya_map_fetch and now - self._last_tuya_map_fetch < interval)
@@ -612,9 +617,22 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._last_tuya_map_attempt = now
         self._tuya_map_fetching = True
         try:
+            cached = self._tuya_channels if active and not force else {}
             channels = await fetch_tuya_cloud_map_channels(
-                lambda ch: self.eufy_login.get_media_detail(self.device_id, ch)
+                lambda ch: self.eufy_login.get_media_detail(self.device_id, ch),
+                **({"optional": (TUYA_MAP_CHANNEL_PATH,)} if cached else {}),
             )
+            if channels and cached:
+                channels = {**cached, **channels}
+                if channels == cached:
+                    self._last_tuya_map_fetch = time.monotonic()
+                    return
+            if channels:
+                self._tuya_channels = {
+                    ch: raw
+                    for ch, raw in channels.items()
+                    if ch != TUYA_MAP_CHANNEL_DYNAMIC_DATA
+                }
             snapshot = (
                 await self.hass.async_add_executor_job(decode_tuya_cloud_map, channels)
                 if channels
@@ -644,7 +662,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
     @callback
     def _sync_tuya_pose_polling(self, *, active: bool | None = None) -> None:
-        """Start or stop lightweight pose and path polling based on robot activity."""
+        """Start or stop lightweight pose polling based on robot activity."""
         if not self.uses_tuya_cloud_map or self._tuya_map_stopped:
             return
         should_poll = self._is_tuya_cloud_pose_active() if active is None else active
@@ -659,7 +677,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
     @callback
     def _on_tuya_pose_poll_timer(self, _now: Any) -> None:
-        """Poll pose and path while active, refresh the map when due, and reschedule."""
+        """Poll the pose while active, refresh the map when due, and reschedule."""
         self._tuya_pose_poll_cancel = None
         if not self._is_tuya_cloud_pose_active():
             return
@@ -670,7 +688,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         )
 
     async def _async_poll_tuya_cloud_pose(self) -> None:
-        """Fetch Channel 7 (pose) and Channel 3 (path) while the robot is active."""
+        """Fetch Channel 7 (pose) while the robot is active."""
         if (
             not self.uses_tuya_cloud_map
             or self._tuya_pose_fetching
@@ -679,32 +697,11 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return
         self._tuya_pose_fetching = True
         try:
-            fetcher = partial(self.eufy_login.get_media_detail, self.device_id)
-            pose_res, path_res = await asyncio.gather(
-                fetch_tuya_cloud_pose(fetcher),
-                fetch_tuya_cloud_path(fetcher),
-                return_exceptions=True,
+            pose = await fetch_tuya_cloud_pose(
+                lambda ch: self.eufy_login.get_media_detail(self.device_id, ch)
             )
-            path_changed = False
-            if isinstance(path_res, list) and path_res and path_res != self._tuya_path:
-                self._tuya_path = path_res
-                self._robot_trail.clear()
-                path_changed = True
-            elif isinstance(path_res, BaseException):
-                _LOGGER.debug(
-                    "Tuya Cloud path poll failed for %s: %s", self.device_name, path_res
-                )
-
-            rendered = False
-            if isinstance(pose_res, tuple):
-                rendered = self._apply_tuya_cloud_pose(pose_res)
-            elif isinstance(pose_res, BaseException):
-                _LOGGER.debug(
-                    "Tuya Cloud pose poll failed for %s: %s", self.device_name, pose_res
-                )
-
-            if path_changed and not rendered:
-                self._rerender_map()
+            if pose is not None:
+                self._apply_tuya_cloud_pose(pose)
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug(
                 "Tuya Cloud pose poll failed for %s: %s", self.device_name, exc

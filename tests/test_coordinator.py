@@ -997,7 +997,7 @@ def test_s1_pro_room_command_uses_its_model_context(mock_hass, mock_login, conne
 
 @pytest.mark.asyncio
 async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
-    """T2278 polls pose (ch 7) and path (ch 3) while active and stops when docked."""
+    """T2278 polls the pose (ch 7) while active and stops when docked."""
     coord = EufyCleanCoordinator(
         mock_hass,
         mock_login,
@@ -1032,7 +1032,7 @@ async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
         coord._sync_tuya_pose_polling()
         call_later.assert_not_called()
 
-        # Cleaning -> schedules 5s pose poll
+        # Cleaning -> schedules the pose poll
         coord.data = VacuumState(activity="cleaning")
         coord._sync_tuya_pose_polling()
         assert call_later.call_count == 1
@@ -1056,14 +1056,11 @@ async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
     ).SerializeToString()
     framed = encode_varint(len(pose_bytes)) + pose_bytes
     # No Channel 3 path yet, so the trail is built from the polled poses.
-    channels = {7: framed, 3: b""}
+    channels = {7: framed}
     mock_login.get_media_detail = AsyncMock(side_effect=lambda _dev, ch: channels[ch])
 
     await coord._async_poll_tuya_cloud_pose()
-    assert sorted(c.args for c in mock_login.get_media_detail.await_args_list) == [
-        ("dev-t2278", 3),
-        ("dev-t2278", 7),
-    ]
+    mock_login.get_media_detail.assert_awaited_once_with("dev-t2278", 7)
     assert coord._robot_pixel == (20, 20)
     assert coord._robot_heading == pytest.approx(1.57)
     assert coord._robot_trail == [(20, 20)]
@@ -1305,38 +1302,48 @@ def test_pose_timer_repeats_until_the_robot_stops(t2278):
 
 
 @pytest.mark.asyncio
-async def test_pose_and_path_polls_fail_independently(t2278, mock_login):
-    """One failing channel does not lose the other, and the path replaces the trail."""
-    path = bytes([0, 10, 0, 20, 0x10, 0, 30, 0, 20, 0])
-    pose = stream_pb2.DynamicData(
-        cur_pose=common_pb2.Pose(x=0, y=0, theta=157)
-    ).SerializeToString()
-    channels: dict = {3: path, 7: TuyaCloudError("DENIED", "no")}
-
-    async def fetch(_dev, channel):
-        if isinstance(channels[channel], Exception):
-            raise channels[channel]
-        return channels[channel]
-
-    mock_login.get_media_detail = fetch
-    t2278._robot_trail = [(1, 1)]
-
+async def test_pose_poll_survives_a_failure_and_needs_a_map(t2278, mock_login):
+    """A failing poll leaves the marker and the next one can run again."""
+    t2278._robot_pixel = (3, 3)
+    mock_login.get_media_detail = AsyncMock(side_effect=TuyaCloudError("DENIED", "no"))
     await t2278._async_poll_tuya_cloud_pose()
-    assert t2278._tuya_path == [(10, 20, 0x10), (30, 20, 0)]
-    assert t2278._robot_trail == []
-    assert t2278._robot_pixel is None
-    t2278._rerender_map.assert_called_once()
-
-    channels.update({3: TuyaCloudError("DENIED", "no"), 7: pose})
-    await t2278._async_poll_tuya_cloud_pose()
-    assert t2278._robot_pixel == (20, 20)
-    assert len(t2278._tuya_path) == 2
+    assert t2278._robot_pixel == (3, 3)
+    assert t2278._tuya_pose_fetching is False
 
     # Without a map there is nothing to place a pose on.
     t2278._map_data = None
-    mock_login.get_media_detail = AsyncMock()
+    mock_login.get_media_detail.reset_mock()
     await t2278._async_poll_tuya_cloud_pose()
     mock_login.get_media_detail.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_active_refresh_fetches_only_floor_and_path(t2278, mock_hass, mock_login):
+    """Rooms and zones are reused; the old pose is not, and no change means no decode."""
+    data = {ch: bytes([ch]) for ch in range(2, 8)}
+    mock_login.get_media_detail = AsyncMock(side_effect=lambda _dev, ch: data[ch])
+    decode_map = AsyncMock(return_value=None)
+    mock_hass.async_add_executor_job = decode_map
+
+    async def refresh(force=False):
+        mock_login.get_media_detail.reset_mock()
+        decode_map.reset_mock()
+        t2278._last_tuya_map_attempt = t2278._last_tuya_map_fetch = 0.0
+        await t2278.async_refresh_tuya_cloud_map(force=force)
+        return sorted(c.args[1] for c in mock_login.get_media_detail.await_args_list)
+
+    assert await refresh() == [2, 3, 4, 5, 6, 7]  # nothing to reuse yet
+    assert await refresh() == [2, 3]
+    decode_map.assert_not_called()
+
+    data[2] = b"new floor"
+    assert await refresh() == [2, 3]
+    assert decode_map.await_args.args[1] == {
+        ch: raw for ch, raw in data.items() if ch != 7
+    }
+    assert await refresh(force=True) == [2, 3, 4, 5, 6, 7]
+    t2278.data = VacuumState(activity="docked")
+    assert await refresh() == [2, 3, 4, 5, 6, 7]
 
 
 def test_pose_outside_the_map_hides_the_robot(t2278):
@@ -1369,18 +1376,18 @@ async def test_failed_refresh_keeps_the_map_and_runs_the_queued_one(t2278, mock_
 @pytest.mark.parametrize(
     ("activity", "last_fetch", "age", "fetches"),
     [
-        ("cleaning", True, 59, False),
-        ("cleaning", True, 61, True),  # floor and obstacles change during a clean
-        ("docked", True, 61, False),
+        ("cleaning", True, 9, False),
+        ("cleaning", True, 11, True),  # floor and obstacles change during a clean
+        ("docked", True, 11, False),
         ("docked", True, 3601, True),
-        ("cleaning", False, 59, False),  # last attempt failed
-        ("docked", False, 61, True),
+        ("cleaning", False, 9, False),  # last attempt failed
+        ("docked", False, 11, True),
     ],
 )
 async def test_unforced_refresh_waits_for_the_interval(
     t2278, activity, last_fetch, age, fetches
 ):
-    """The map refreshes every minute while active and hourly otherwise."""
+    """The map refreshes every 10 s while active and hourly otherwise."""
     t2278.data = VacuumState(activity=activity)
     t2278._last_tuya_map_attempt = 1000.0
     t2278._last_tuya_map_fetch = 1000.0 if last_fetch else 0.0
